@@ -6,10 +6,11 @@ Fetches your total cycling miles for the current year and shows progress toward 
 
 import os
 import sys
-import json
 import time
 import datetime
 import requests
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
 BASE_URL = "https://api.onepeloton.com"
 GOAL_MILES = 1650
@@ -110,6 +111,16 @@ def get_workout_distance(session: requests.Session, workout: dict) -> float:
     return 0.0
 
 
+def send_sms(phone: str, message: str) -> None:
+    """Send message to phone number via AWS SNS. Phone must be in E.164 format (+15551234567)."""
+    try:
+        sns = boto3.client("sns")
+        sns.publish(PhoneNumber=phone, Message=message)
+        print(f"Text sent to {phone}.")
+    except (BotoCoreError, ClientError) as e:
+        print(f"Warning: failed to send SMS — {e}")
+
+
 def render_progress_bar(current: float, goal: float, width: int = 40) -> str:
     pct = min(current / goal, 1.0)
     filled = int(pct * width)
@@ -117,9 +128,25 @@ def render_progress_bar(current: float, goal: float, width: int = 40) -> str:
     return f"[{bar}] {pct * 100:.1f}%"
 
 
+def build_sms(total_miles: float, remaining: float, days_left: int, today: datetime.date) -> str:
+    pct = min(total_miles / GOAL_MILES * 100, 100.0)
+    lines = [
+        f"Peloton update ({today.strftime('%b %d, %Y')})",
+        f"Miles biked: {total_miles:.1f} / {GOAL_MILES} ({pct:.1f}%)",
+        f"Miles left:  {remaining:.1f}",
+    ]
+    if remaining == 0:
+        lines.append("You hit your 1650-mile goal!")
+    elif days_left > 0:
+        lines.append(f"Days left in {today.year}: {days_left}")
+        lines.append(f"Pace needed: {remaining / days_left:.1f} mi/day")
+    return "\n".join(lines)
+
+
 def main():
     username = os.environ.get("PELOTON_USERNAME")
     password = os.environ.get("PELOTON_PASSWORD")
+    phone = os.environ.get("PELOTON_PHONE")  # E.164 format, e.g. +15551234567
 
     if not username or not password:
         print("Error: Set PELOTON_USERNAME and PELOTON_PASSWORD environment variables.")
@@ -161,6 +188,12 @@ def main():
             print(f"  Days left in {today.year}  : {days_left:>8}")
             print(f"  Miles/day needed   : {daily_needed:>8.1f}")
     print("=" * 52)
+
+    if phone:
+        sms = build_sms(total_miles, remaining, days_left, today)
+        send_sms(phone, sms)
+    else:
+        print("\nTip: set PELOTON_PHONE=+15551234567 to also receive a text summary.")
 
 
 if __name__ == "__main__":
